@@ -165,7 +165,8 @@ export class LinkUpdater {
 
         const linkedFile = this.metadataCache.getFirstLinkpathDest(baseLinkUrl, sourcePath);
         if (linkedFile && linkedFile.name.endsWith('.md')) {
-          const comparableLinkText = this.unescapeMarkdownLinkText(linkText);
+          const yamlQuote = this.frontmatterQuoteAt(fileContent, offset);
+          const comparableLinkText = this.unescapeMarkdownLinkText(this.unquoteYaml(linkText, yamlQuote));
           if (this.isLinkExcluded(linkExclusions, linkedFile.path, comparableLinkText)) {
             return match;
           }
@@ -175,7 +176,7 @@ export class LinkUpdater {
 
             if (comparableLinkText === '') {
               updatedCount++;
-              return `[${this.escapeMarkdownLinkText(title)}](${linkUrl})`;
+              return `[${this.quoteYaml(this.escapeMarkdownLinkText(title), yamlQuote)}](${linkUrl})`;
             }
 
             // If the current link text matches the title exactly, don't try to find an alias
@@ -186,7 +187,7 @@ export class LinkUpdater {
             // If it matches on case-insensitive, use the title
             if (comparableLinkText.toLowerCase() === title.toLowerCase()) {
               updatedCount++;
-              return `[${this.escapeMarkdownLinkText(title)}](${linkUrl})`;
+              return `[${this.quoteYaml(this.escapeMarkdownLinkText(title), yamlQuote)}](${linkUrl})`;
             }
 
             const aliases = this.getAliases(linkedCache);
@@ -194,14 +195,14 @@ export class LinkUpdater {
             const similarAlias = this.findMostSimilarAlias(comparableLinkText, aliases);
             if (similarAlias && similarAlias !== comparableLinkText) {
               updatedCount++;
-              return `[${this.escapeMarkdownLinkText(similarAlias)}](${linkUrl})`;
+              return `[${this.quoteYaml(this.escapeMarkdownLinkText(similarAlias), yamlQuote)}](${linkUrl})`;
             }
             // Only use title if no similar alias exists. Preserve custom link
             // text when the note has no explicit title (the title would just
             // be the filename).
             if (!similarAlias && comparableLinkText !== title && this.hasExplicitTitle(linkedCache)) {
               updatedCount++;
-              return `[${this.escapeMarkdownLinkText(title)}](${linkUrl})`;
+              return `[${this.quoteYaml(this.escapeMarkdownLinkText(title), yamlQuote)}](${linkUrl})`;
             }
           }
         }
@@ -227,11 +228,22 @@ export class LinkUpdater {
 
     newFileContent = newFileContent.replace(
       wikilinkRegex,
-      (match, linkPath, subheading, linkText, offset) => {
+      (match, rawLinkPath, subheading, linkText, offset) => {
         // Skip links inside protected code regions.
         if (this.isProtected(offset, wikilinkProtectedRanges)) {
           return match;
         }
+
+        // Inside a table the alias pipe must be escaped (`[[note\|Title]]`),
+        // or Obsidian splits the cell. The regex captures the escaping
+        // backslash as part of the path, so strip it here.
+        const escapedPipe = rawLinkPath.endsWith('\\');
+        const linkPath = escapedPipe ? rawLinkPath.slice(0, -1) : rawLinkPath;
+        const inTable = this.isTableRow(newFileContent, offset);
+        const separator = inTable || escapedPipe ? '\\|' : '|';
+        // In frontmatter, display text inside a quoted YAML string must use
+        // that string's escaping, or a title like "Kyriacos's note" breaks it.
+        const yamlQuote = this.frontmatterQuoteAt(newFileContent, offset);
 
         if (this.hasIgnoreDirective(newFileContent, offset + match.length)) {
           return match;
@@ -245,7 +257,7 @@ export class LinkUpdater {
         const linkedFile = this.metadataCache.getFirstLinkpathDest(linkPath, sourcePath);
         if (linkedFile) {
           const comparableLinkText = linkText
-            ? this.unescapeWikilinkDisplayText(linkText)
+            ? this.unescapeWikilinkDisplayText(this.unquoteYaml(linkText, yamlQuote))
             : null;
           if (this.isLinkExcluded(linkExclusions, linkedFile.path, comparableLinkText)) {
             return match;
@@ -258,6 +270,11 @@ export class LinkUpdater {
               const currentDisplayText = comparableLinkText || '';
               // If the current link text matches the title exactly, don't try to find an alias
               if (currentDisplayText === title) {
+                if (inTable && !escapedPipe) {
+                  // An unescaped pipe breaks the table: repair it.
+                  updatedCount++;
+                  return `[[${linkPath}${separator}${linkText}]]`;
+                }
                 return match;
               }
               // Handle links with existing display text
@@ -265,12 +282,12 @@ export class LinkUpdater {
               const similarAlias = this.findMostSimilarAlias(currentDisplayText, aliases);
               if (similarAlias && similarAlias !== currentDisplayText) {
                 updatedCount++;
-                return `[[${linkPath}|${this.escapeWikilinkDisplayText(similarAlias)}]]`;
+                return `[[${linkPath}${separator}${this.quoteYaml(this.escapeWikilinkDisplayText(similarAlias), yamlQuote)}]]`;
               }
               if (!similarAlias && currentDisplayText !== title && this.hasExplicitTitle(linkedCache)) {
                 updatedCount++;
                 return linkPath !== title
-                  ? `[[${linkPath}|${this.escapeWikilinkDisplayText(title)}]]`
+                  ? `[[${linkPath}${separator}${this.quoteYaml(this.escapeWikilinkDisplayText(title), yamlQuote)}]]`
                   : `[[${linkPath}]]`;
               }
             } else {
@@ -279,7 +296,7 @@ export class LinkUpdater {
               if (title && title !== baseLinkName) {
                 updatedCount++;
                 return linkPath !== title
-                  ? `[[${linkPath}|${this.escapeWikilinkDisplayText(title)}]]`
+                  ? `[[${linkPath}${separator}${this.quoteYaml(this.escapeWikilinkDisplayText(title), yamlQuote)}]]`
                   : `[[${linkPath}]]`;
               }
             }
@@ -460,6 +477,7 @@ export class LinkUpdater {
   private getProtectedRanges(content: string): Array<[number, number]> {
     const ranges: Array<[number, number]> = [];
 
+
     // Fenced code blocks (``` or ~~~). A fence closes only on a matching
     // character with at least the opening fence's length; an unclosed fence
     // protects through to the end of the file.
@@ -539,6 +557,68 @@ export class LinkUpdater {
     }
 
     return ranges;
+  }
+
+  /** The quote character of the YAML string a frontmatter offset sits in, if any. */
+  private frontmatterQuoteAt(content: string, offset: number): '\'' | '"' | null {
+    const frontmatter = content.match(/^---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/);
+    if (!frontmatter || offset >= frontmatter[0].length) {
+      return null;
+    }
+    const lineStart = content.lastIndexOf('\n', offset - 1) + 1;
+    const prefix = content.slice(lineStart, offset);
+    let quote: '\'' | '"' | null = null;
+    for (let i = 0; i < prefix.length; i++) {
+      const char = prefix[i];
+      if (quote === '\'') {
+        if (char === '\'') {
+          if (prefix[i + 1] === '\'') {
+            i++;
+          } else {
+            quote = null;
+          }
+        }
+      } else if (quote === '"') {
+        if (char === '\\') {
+          i++;
+        } else if (char === '"') {
+          quote = null;
+        }
+      } else if (char === '\'' || char === '"') {
+        // A quote only opens a string at the start of a YAML value, not in
+        // the middle of a plain scalar like `note: Lex's [[link]]`.
+        const before = prefix.slice(0, i).trimEnd();
+        if (before === '' || /[:\-[,{]$/.test(before)) {
+          quote = char;
+        }
+      }
+    }
+    return quote;
+  }
+
+  private quoteYaml(text: string, quote: '\'' | '"' | null): string {
+    if (quote === '\'') {
+      return text.replace(/'/g, '\'\'');
+    }
+    if (quote === '"') {
+      return text.replace(/["\\]/g, '\\$&');
+    }
+    return text;
+  }
+
+  private unquoteYaml(text: string, quote: '\'' | '"' | null): string {
+    if (quote === '\'') {
+      return text.replace(/''/g, '\'');
+    }
+    if (quote === '"') {
+      return text.replace(/\\(["\\])/g, '$1');
+    }
+    return text;
+  }
+
+  private isTableRow(content: string, offset: number): boolean {
+    const lineStart = content.lastIndexOf('\n', offset - 1) + 1;
+    return /^[ \t]*\|/.test(content.slice(lineStart, offset + 1));
   }
 
   private isProtected(offset: number, ranges: Array<[number, number]>): boolean {
