@@ -2,6 +2,11 @@
 
 All notable changes to the Title As Link Text plugin will be documented in this file.
 
+## [1.1.14] - 🐛 Bug Fixes
+
+- **Bug fix**: Titles written into frontmatter links now use the YAML quoting of the surrounding string, so a title with an apostrophe (`Kyriacos's note`) or a double quote no longer produces invalid frontmatter. Correctly quoted links are recognised and not rewritten again.
+- **Bug fix**: Wikilinks inside Markdown table rows are written with an escaped alias pipe (`[[note\|Title]]`), so updating a link no longer splits the table cell. Existing table links with an unescaped pipe are repaired.
+
 ## [1.1.13] - ✨ Features & Bug Fixes
 
 - Add a `%%talt:ignore%%` directive and editor command for preserving one link's custom display text.
